@@ -27,6 +27,13 @@ spring:
     host: ${MAIL_HOST:localhost}
     port: ${MAIL_PORT:1025}
 
+fincore:
+  jwt:
+    # Dev only. Production: đặt JWT_SECRET (>= 32 byte)
+    secret: ${JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
+    access-ttl: 15m
+    refresh-ttl: 7d
+
 management:
   endpoints:
     web:
