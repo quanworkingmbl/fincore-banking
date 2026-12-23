@@ -1,47 +1,47 @@
 # 02. Database Schema (PostgreSQL 16 + Flyway)
 
 ## 1. Nguyên tắc
-- Tiền: `NUMERIC(19,4)`. Cấm FLOAT/DOUBLE.
-- `ledger_entries` là nguồn sự thật, **append-only** (trigger chặn UPDATE/DELETE).
-- **Mọi giao dịch sinh đúng 2 dòng ledger** (D3): 
+- Tiền VND: `NUMERIC(19,0)` (đơn vị đồng), Java `BigDecimal` scale 0. Cấm FLOAT/DOUBLE.
+- `ledger_entries` là dấu vết hạch toán, **append-only** (trigger chặn UPDATE/DELETE). Sửa sai bằng giao dịch `REVERSE`.
+- Mỗi giao dịch có ≥ 2 ledger entries, ΣDEBIT = ΣCREDIT cùng currency (kiểm tra trong service trước commit):
   - `TRANSFER`: DEBIT ví gửi, CREDIT ví nhận.
-  - `DEPOSIT`: DEBIT system wallet, CREDIT ví user.
-  - `WITHDRAW`: DEBIT ví user, CREDIT system wallet.
-- `wallets.balance` có `CHECK (balance >= 0)`. System wallet được seed số dư lớn (D4), nên `from_wallet_id`/`to_wallet_id` luôn NOT NULL.
-- `spring.jpa.hibernate.ddl-auto=validate`; schema chỉ đổi qua Flyway.
+  - `DEPOSIT`: DEBIT `EXTERNAL_CLEARING`, CREDIT ví user.
+  - `WITHDRAW`: DEBIT ví user, CREDIT `EXTERNAL_CLEARING`.
+- `EXTERNAL_CLEARING` là **ledger account** nội bộ (seed id `00000000-0000-0000-0000-0000000000c1`), không phải ví user, không có số dư giả.
+- `wallets.balance` là balance projection, cập nhật cùng DB transaction với ledger; có `CHECK >= 0`. Chạy reconciliation để đối soát với ledger.
+- `ddl-auto=validate`; schema chỉ đổi qua Flyway.
 
-## 2. Migration V1 (`V1__init_schema.sql`)
-Gồm 5 bảng, giữ nguyên thiết kế đã duyệt, với các điều chỉnh sau:
-
-| Bảng | Điều chỉnh so với bản gốc |
-|---|---|
-| `users` | Như bản gốc (`email`, `phone` UNIQUE, `role`, `status`) |
-| `wallets` | Thêm cờ `is_system BOOLEAN NOT NULL DEFAULT FALSE`; seed 1 ví hệ thống (user riêng role `ADMIN`) |
-| `transactions` | `from_wallet_id`, `to_wallet_id` **NOT NULL**; `UNIQUE(idempotency_key)` thay bằng `UNIQUE(from_wallet_id, idempotency_key)`; thêm `CHECK (from_wallet_id <> to_wallet_id)` |
-| `ledger_entries` | Thêm trigger `trg_ledger_immutable` (BEFORE UPDATE OR DELETE → RAISE EXCEPTION) |
-| `fraud_alerts` | Thêm `details TEXT`, `resolved_at` |
-
-Thêm bảng ở migration **V2** (Phase 1b/3a):
-- `refresh_tokens(id, user_id, token_hash UNIQUE, expires_at, revoked, created_at)`.
-- `outbox_events(id UUID, aggregate_type, aggregate_id, event_type, payload JSONB, status ('PENDING','SENT','FAILED'), retry_count, created_at, sent_at)` + index `(status, created_at)`.
+## 2. Bảng
+| Migration | Bảng | Ghi chú |
+|---|---|---|
+| V1 | `users` | email, phone UNIQUE; role USER/ADMIN |
+| V1 | `ledger_accounts` | `USER_WALLET`, `EXTERNAL_CLEARING`, `FEE` |
+| V1 | `wallets` | `ledger_account_id` UNIQUE FK; `account_number` UNIQUE; `version`; không còn `is_system` |
+| V1 | `transactions` | `type` TRANSFER/DEPOSIT/WITHDRAW/REVERSE; `status` PENDING/COMPLETED/FAILED/REVERSED; `from/to_wallet_id` nullable theo `CHECK` theo type; `currency`; `reversal_of_id` |
+| V1 | `ledger_entries` | `ledger_account_id`, `side` DEBIT/CREDIT, `amount > 0`, `balance_after` (NULL với tài khoản nội bộ) |
+| V1 | `idempotency_records` | `UNIQUE(user_id, operation, idempotency_key)`, `request_hash`, `status`, response đã lưu |
+| V1 | `fraud_alerts` | `UNIQUE(transaction_id, rule_code)` |
+| V2 | `refresh_tokens` | `token_hash` UNIQUE, `revoked`, `expires_at` |
+| V2 | `outbox_events` | `event_id` UNIQUE, `event_version`, `attempts`, `published_at` NULL = chưa gửi |
+| V2 | `processed_events` | `UNIQUE(consumer_name, event_id)` (inbox) |
+| Sau (V3+) | `notifications`, `audit_logs`, `transfer_attempts` | Thêm khi cần ở Phase 3 |
 
 ## 3. Index
-- `wallets(account_number)` (đã UNIQUE).
-- `transactions(from_wallet_id, created_at DESC)`, `transactions(to_wallet_id, created_at DESC)`, `transactions(created_at DESC)`.
-- `ledger_entries(wallet_id, created_at DESC)`, `ledger_entries(transaction_id)`.
-- `fraud_alerts(status, created_at DESC)`, `fraud_alerts(user_id)`.
-- `outbox_events(status, created_at)`.
+- `transactions(from_wallet_id, created_at DESC)`, `(to_wallet_id, created_at DESC)`, `(created_at DESC)`.
+- `ledger_entries(ledger_account_id, created_at)`, `(transaction_id)`.
+- `fraud_alerts(status, created_at DESC)`, `(user_id)`.
+- `outbox_events(created_at) WHERE published_at IS NULL` (partial).
 
 ## 4. Chống Deadlock
-Khóa ví luôn theo thứ tự `id ASC`. Phương án chính:
-```java
-@Lock(LockModeType.PESSIMISTIC_WRITE)
-@Query("SELECT w FROM Wallet w WHERE w.id IN :ids ORDER BY w.id ASC")
-List<Wallet> lockAllByIdInOrderByIdAsc(@Param("ids") List<UUID> ids);
-```
-Phương án dự phòng (nếu test cho thấy thứ tự khóa không đảm bảo): khóa từng ví bằng `findByIdForUpdate(id)` theo thứ tự `id` tăng dần.
+Khóa ví luôn theo thứ tự `id ASC`. Khóa **từng ví một** bằng `findByIdForUpdate(id)` theo thứ tự đã sắp xếp (không dựa vào `IN ... ORDER BY` để đảm bảo thứ tự khóa). Có test đồng thời A→B và B→A ở Phase 2a.
 
-## 5. Kiểm tra tính cân bằng sổ cái (dùng trong test/ops)
+## 5. Đối soát (test/ops)
 ```sql
-SELECT SUM(CASE entry_type WHEN 'DEBIT' THEN amount ELSE -amount END) FROM ledger_entries; -- phải = 0
+-- Sổ cái cân: phải = 0
+SELECT SUM(CASE side WHEN 'DEBIT' THEN amount ELSE -amount END) FROM ledger_entries;
+-- Số dư ví khớp ledger: kết quả rỗng
+SELECT w.id FROM wallets w
+JOIN (SELECT ledger_account_id, SUM(CASE side WHEN 'CREDIT' THEN amount ELSE -amount END) s
+      FROM ledger_entries GROUP BY 1) l ON l.ledger_account_id = w.ledger_account_id
+WHERE w.balance <> l.s;
 ```

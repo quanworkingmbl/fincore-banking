@@ -5,11 +5,11 @@
 | Phase | Phạm vi | Doc cần đọc | Trạng thái |
 |---|---|---|---|
 | 0 | Tài liệu đặc tả, quyết định kiến trúc | PROJECT_SPEC | ✅ Hoàn thành |
-| 1a | docker-compose (Postgres, Redis, Mailpit), khung Spring Boot, Flyway V1 | 01, 02 | ⬜ |
-| 1b | Auth (JWT, refresh, RBAC), tạo ví khi đăng ký, wallets/me, lookup | 01, 03 | ⬜ |
-| 2a | Deposit, Transfer + Pessimistic Lock + Ledger, ApiResponse/Exception | 02, 03 | ⬜ |
-| 2b | Redis: Idempotency, Rate limit, OTP, cache số dư | 04 | ⬜ |
-| 3a | Kafka (KRaft) + Outbox + Notification (WebSocket, email) | 04 | ⬜ |
+| 1a | docker-compose (Postgres, Redis, Mailpit), khung Spring Boot, Flyway V1+V2 | 01, 02 | ✅ Hoàn thành (đã căn chỉnh theo spec v1.0) |
+| 1b | Auth (JWT, refresh, RBAC), tạo ledger account + ví khi đăng ký, wallets/me, lookup | 01, 03 | ✅ Hoàn thành (12 test IT pass) |
+| 2a | Deposit/Withdraw (EXTERNAL_CLEARING), Transfer + Pessimistic Lock + Ledger, ApiResponse/ApiError | 02, 03 | ⬜ |
+| 2b | Redis: Idempotency (DB-first), Rate limit, OTP challenge (không cache số dư) | 04 | ⬜ |
+| 3a | Kafka (KRaft) + Outbox + inbox + Notification (WebSocket, email) | 04 | ⬜ |
 | 3b | Fraud consumer, lịch sử, summary, Admin API | 03, 04 | ⬜ |
 | 4a | Frontend: khung, Auth, Dashboard | 03 | ⬜ |
 | 4b | Frontend: Transfer wizard, lịch sử, Admin, WebSocket | 03 | ⬜ |
@@ -18,6 +18,21 @@
 ## Môi trường đã kiểm tra
 Java 22 (target 21), Docker, Maven, Node 22, Git 2.45 đều có sẵn.
 
+## Thay đổi căn chỉnh theo spec v1.0 (sau Phase 1a)
+- V1 viết lại: thêm `ledger_accounts`, `idempotency_records`; `NUMERIC(19,0)`; status `COMPLETED`; bỏ ví hệ thống, dùng `EXTERNAL_CLEARING`.
+- V2: `refresh_tokens`, `outbox_events`, `processed_events`.
+- Bỏ cache số dư; OTP theo challenge; format lỗi `ApiError`.
+- Thêm `adr/` (001, 003, 005). Giữ Spring Boot 3.x.
+- **Cần chạy `docker compose down -v` một lần** vì V1 đã đổi (tránh lỗi checksum Flyway).
+
+## Phase 1b — ghi chú
+- Module `auth` (JWT HS256 15m, refresh 7d lưu hash SHA-256, rotate + phát hiện reuse thì revoke toàn bộ), `wallet`, `ledger`; `common` đã có `ApiResponse/ApiError/ErrorCode/AppException/GlobalExceptionHandler` (làm sớm từ 2a).
+- Wallet lấy tên user qua `UserQueryService` (không inject repo chéo module). Lookup che tên; **rate limit lookup làm ở 2b**.
+- Thêm ErrorCode: `INVALID_REFRESH_TOKEN`, `USER_ALREADY_EXISTS`, `CONFLICT` (chưa ghi vào docs/03).
+- Bảo mật: `JWT_SECRET` env (≥32 byte), có default dev. `/api/v1/admin/**` yêu cầu ROLE_ADMIN (chưa có cách tạo admin — seed ở 3b).
+- Chạy IT: `mvnw test -Dtest=*IT` (surefire không tự chạy `*IT`; cân nhắc thêm failsafe).
+
 ## Việc còn mở
-- Seed system wallet: số dư lớn (vd. 1e15), tạo trong V1.
-- Xác nhận thứ tự khóa của truy vấn `IN ... ORDER BY` bằng test đồng thời ở Phase 2a.
+- Hoãn: `notifications`, `audit_logs`, `transfer_attempts` (Phase 3), Kafka/Kafka UI trong compose (3a), cấu trúc api/application/domain/infrastructure.
+- Test khóa ví đồng thời A→B / B→A ở Phase 2a.
+- Test: `mvn verify` trong backend/ (Testcontainers, cần Docker chạy).
