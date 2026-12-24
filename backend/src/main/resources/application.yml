@@ -33,6 +33,10 @@ fincore:
     secret: ${JWT_SECRET:dev-only-secret-change-me-dev-only-secret-change-me}
     access-ttl: 15m
     refresh-ttl: 7d
+  transaction:
+    max-deposit-amount: 500000000
+    max-withdraw-amount: 500000000
+    max-transfer-amount: 500000000
 
 management:
   endpoints:
