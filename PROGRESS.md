@@ -7,7 +7,7 @@
 | 0 | Tài liệu đặc tả, quyết định kiến trúc | PROJECT_SPEC | ✅ Hoàn thành |
 | 1a | docker-compose (Postgres, Redis, Mailpit), khung Spring Boot, Flyway V1+V2 | 01, 02 | ✅ Hoàn thành (đã căn chỉnh theo spec v1.0) |
 | 1b | Auth (JWT, refresh, RBAC), tạo ledger account + ví khi đăng ký, wallets/me, lookup | 01, 03 | ✅ Hoàn thành (12 test IT pass) |
-| 2a | Deposit/Withdraw (EXTERNAL_CLEARING), Transfer + Pessimistic Lock + Ledger, ApiResponse/ApiError | 02, 03 | ⬜ |
+| 2a | Deposit/Withdraw (EXTERNAL_CLEARING), Transfer + Pessimistic Lock + Ledger, ApiResponse/ApiError | 02, 03 | ✅ Hoàn thành (9 unit + 17 IT pass) |
 | 2b | Redis: Idempotency (DB-first), Rate limit, OTP challenge (không cache số dư) | 04 | ⬜ |
 | 3a | Kafka (KRaft) + Outbox + inbox + Notification (WebSocket, email) | 04 | ⬜ |
 | 3b | Fraud consumer, lịch sử, summary, Admin API | 03, 04 | ⬜ |
@@ -32,7 +32,14 @@ Java 22 (target 21), Docker, Maven, Node 22, Git 2.45 đều có sẵn.
 - Bảo mật: `JWT_SECRET` env (≥32 byte), có default dev. `/api/v1/admin/**` yêu cầu ROLE_ADMIN (chưa có cách tạo admin — seed ở 3b).
 - Chạy IT: `mvnw test -Dtest=*IT` (surefire không tự chạy `*IT`; cân nhắc thêm failsafe).
 
+## Phase 2a — ghi chú
+- `ledger`: thêm `LedgerSide`, `LedgerEntry`, `LedgerEntryRepository`, `LedgerPosting`, `LedgerService` (`MANDATORY` propagation, kiểm tra tối thiểu 2 bút toán, cùng currency, amount nguyên dương, `ΣDEBIT = ΣCREDIT`). `LedgerAccountService` thêm `EXTERNAL_CLEARING_ACCOUNT_ID` (`00000000-0000-0000-0000-0000000000c1`).
+- `wallet`: thêm domain method (`isActive`, `ensureActive`, `credit`, `debit`), scalar query `findIdByUserId`/`findIdByAccountNumber` (tránh nạp entity cũ vào Hibernate L1 cache trước khi khóa), `findByIdForUpdate` (`PESSIMISTIC_WRITE`), `lockTwoWalletsInOrder` khóa từng ví một theo thứ tự `id.toString()` tăng dần (khớp PostgreSQL unsigned `id ASC`).
+- `transaction`: thêm `Transaction`, `TransactionType`, `TransactionStatus`, `TransactionRepository`, `TransactionProperties` (hạn mức sandbox 500.000.000 VND trong `application.yml`), `TransactionService`, `TransactionController` (`POST /api/v1/wallets/deposits`, `POST /api/v1/wallets/withdrawals`, `POST /api/v1/transfers`). `TransferRequest` đã có sẵn `challengeId`/`otp` nullable cho Phase 2b.
+- `common`: `GlobalExceptionHandler` bắt thêm `MissingRequestHeaderException` → 400 `VALIDATION_ERROR`.
+- Build: đã thêm `maven-failsafe-plugin` vào `backend/pom.xml`, giờ `mvnw verify` chạy cả unit test (9) và `*IT` (17, gồm test đồng thời A→B / B→A chống deadlock và double-spend + SQL đối soát sổ cái/số dư).
+- Còn cho Phase 2b: `Idempotency-Key` (DB-first + Redis fast path), rate limit (10 req/phút + lookup), OTP challenge.
+
 ## Việc còn mở
 - Hoãn: `notifications`, `audit_logs`, `transfer_attempts` (Phase 3), Kafka/Kafka UI trong compose (3a), cấu trúc api/application/domain/infrastructure.
-- Test khóa ví đồng thời A→B / B→A ở Phase 2a.
 - Test: `mvn verify` trong backend/ (Testcontainers, cần Docker chạy).
