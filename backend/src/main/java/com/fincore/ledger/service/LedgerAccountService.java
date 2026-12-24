@@ -12,11 +12,18 @@ import org.springframework.transaction.annotation.Transactional;
 @RequiredArgsConstructor
 public class LedgerAccountService {
 
+    public static final UUID EXTERNAL_CLEARING_ACCOUNT_ID =
+            UUID.fromString("00000000-0000-0000-0000-0000000000c1");
+
     private final LedgerAccountRepository repository;
 
     /** Tạo tài khoản kế toán cho ví user; tham gia transaction của caller. */
     @Transactional
     public UUID createUserWalletAccount(String name) {
         return repository.save(new LedgerAccount(LedgerAccountType.USER_WALLET, name)).getId();
+    }
+
+    public UUID getExternalClearingAccountId() {
+        return EXTERNAL_CLEARING_ACCOUNT_ID;
     }
 }
