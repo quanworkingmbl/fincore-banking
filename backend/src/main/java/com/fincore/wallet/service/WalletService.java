@@ -12,6 +12,7 @@ import java.security.SecureRandom;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -62,6 +63,47 @@ public class WalletService {
     public Wallet findByAccountNumber(String accountNumber) {
         return walletRepository.findByAccountNumber(accountNumber)
                 .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
+    }
+
+    /** Truy vấn chỉ trả UUID để tránh nạp entity cũ vào Hibernate L1 cache trước khi khóa FOR UPDATE. */
+    @Transactional(readOnly = true)
+    public UUID getWalletIdByUserId(UUID userId) {
+        return walletRepository.findIdByUserId(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
+    }
+
+    /** Truy vấn chỉ trả UUID để tránh nạp entity cũ vào Hibernate L1 cache trước khi khóa FOR UPDATE. */
+    @Transactional(readOnly = true)
+    public UUID getWalletIdByAccountNumber(String accountNumber) {
+        return walletRepository.findIdByAccountNumber(accountNumber)
+                .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public Wallet lockWalletForUpdate(UUID walletId) {
+        return walletRepository.findByIdForUpdate(walletId)
+                .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND));
+    }
+
+    /**
+     * Khóa lần lượt 2 ví theo thứ tự UUID tăng dần (khớp PostgreSQL unsigned id ASC) để chống deadlock.
+     * Trả về cặp ví đúng theo thứ tự (firstId, secondId) mà caller truyền vào.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public LockedWalletPair lockTwoWalletsInOrder(UUID firstId, UUID secondId) {
+        if (firstId.equals(secondId)) {
+            throw new AppException(ErrorCode.SELF_TRANSFER_NOT_ALLOWED);
+        }
+        boolean firstIsSmaller = firstId.toString().compareTo(secondId.toString()) < 0;
+        UUID minId = firstIsSmaller ? firstId : secondId;
+        UUID maxId = firstIsSmaller ? secondId : firstId;
+
+        Wallet minWallet = lockWalletForUpdate(minId);
+        Wallet maxWallet = lockWalletForUpdate(maxId);
+
+        return firstIsSmaller
+                ? new LockedWalletPair(minWallet, maxWallet)
+                : new LockedWalletPair(maxWallet, minWallet);
     }
 
     private String generateAccountNumber() {
