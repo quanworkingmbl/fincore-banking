@@ -2,6 +2,7 @@ package com.fincore.wallet.controller;
 
 import com.fincore.auth.security.AuthUser;
 import com.fincore.common.dto.ApiResponse;
+import com.fincore.common.ratelimit.RateLimitService;
 import com.fincore.wallet.dto.WalletLookupResponse;
 import com.fincore.wallet.dto.WalletResponse;
 import com.fincore.wallet.service.WalletService;
@@ -21,6 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class WalletController {
 
     private final WalletService walletService;
+    private final RateLimitService rateLimitService;
 
     @GetMapping("/me")
     public ApiResponse<WalletResponse> me(@AuthenticationPrincipal AuthUser user) {
@@ -29,7 +31,9 @@ public class WalletController {
 
     @GetMapping("/lookup")
     public ApiResponse<WalletLookupResponse> lookup(
+            @AuthenticationPrincipal AuthUser user,
             @RequestParam @Pattern(regexp = "\\d{10}", message = "Số tài khoản gồm 10 chữ số") String accountNumber) {
+        rateLimitService.checkLimit("wallet-lookup", user.userId());
         return ApiResponse.ok(walletService.lookup(accountNumber));
     }
 }
