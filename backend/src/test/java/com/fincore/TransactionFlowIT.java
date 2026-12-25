@@ -3,6 +3,8 @@ package com.fincore;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -25,26 +27,38 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 @Testcontainers
-@SpringBootTest
+@SpringBootTest(properties = "management.health.mail.enabled=false")
 @AutoConfigureMockMvc
 class TransactionFlowIT {
 
+    private static final Pattern OTP_PATTERN = Pattern.compile("\\b(\\d{6})\\b");
+
     @Container
     static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16-alpine");
+
+    @Container
+    static GenericContainer<?> redis = new GenericContainer<>("redis:7-alpine").withExposedPorts(6379);
 
     @DynamicPropertySource
     static void props(DynamicPropertyRegistry r) {
@@ -52,6 +66,8 @@ class TransactionFlowIT {
         r.add("spring.datasource.username", postgres::getUsername);
         r.add("spring.datasource.password", postgres::getPassword);
         r.add("spring.datasource.hikari.maximum-pool-size", () -> "25");
+        r.add("spring.data.redis.host", redis::getHost);
+        r.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
     }
 
     static final AtomicInteger PHONE_SEQ = new AtomicInteger(5000);
@@ -62,8 +78,35 @@ class TransactionFlowIT {
     JdbcTemplate jdbc;
     @Autowired
     TransactionService transactionService;
+    @MockBean
+    JavaMailSender mailSender;
 
     record TestUser(UUID userId, UUID walletId, UUID ledgerAccountId, String accountNumber, String accessToken) {
+    }
+
+    record OtpChallenge(String challengeId, String otp) {
+    }
+
+    private OtpChallenge requestOtp(String accessToken, String toAccountNumber, long amount) throws Exception {
+        reset(mailSender);
+        String res = mvc.perform(post("/api/v1/transfers/otp-challenges")
+                        .header("Authorization", "Bearer " + accessToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"toAccountNumber\":\"" + toAccountNumber + "\",\"amount\":" + amount + "}"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        String challengeId = JsonPath.read(res, "$.data.challengeId");
+
+        ArgumentCaptor<SimpleMailMessage> captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(captor.capture());
+        String body = captor.getValue().getText();
+        Matcher matcher = OTP_PATTERN.matcher(body == null ? "" : body);
+        assertThat(matcher.find()).isTrue();
+        return new OtpChallenge(challengeId, matcher.group(1));
+    }
+
+    private String newKey() {
+        return UUID.randomUUID().toString();
     }
 
     private TestUser registerAndLogin() throws Exception {
@@ -113,6 +156,7 @@ class TransactionFlowIT {
         // Nạp tiền
         String depRes = mvc.perform(post("/api/v1/wallets/deposits")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":500000,\"description\":\"Nap lan dau\"}"))
                 .andExpect(status().isOk())
@@ -143,6 +187,7 @@ class TransactionFlowIT {
         // Rút tiền
         String wdRes = mvc.perform(post("/api/v1/wallets/withdrawals")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":150000,\"description\":\"Rut tien\"}"))
                 .andExpect(status().isOk())
@@ -178,24 +223,28 @@ class TransactionFlowIT {
         // Số thập phân, 0, âm, vượt hạn mức
         mvc.perform(post("/api/v1/wallets/deposits")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":100.5}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code", is("VALIDATION_ERROR")));
         mvc.perform(post("/api/v1/wallets/deposits")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":0}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code", is("VALIDATION_ERROR")));
         mvc.perform(post("/api/v1/wallets/deposits")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":-100}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code", is("VALIDATION_ERROR")));
         mvc.perform(post("/api/v1/wallets/deposits")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":500000001}"))
                 .andExpect(status().isBadRequest())
@@ -204,6 +253,7 @@ class TransactionFlowIT {
         // Rút quá số dư
         mvc.perform(post("/api/v1/wallets/withdrawals")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":1000}"))
                 .andExpect(status().isUnprocessableEntity())
@@ -213,12 +263,14 @@ class TransactionFlowIT {
         jdbc.update("UPDATE wallets SET status = 'FROZEN' WHERE id = ?", u.walletId());
         mvc.perform(post("/api/v1/wallets/deposits")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":1000}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code", is("WALLET_FROZEN")));
         mvc.perform(post("/api/v1/wallets/withdrawals")
                         .header("Authorization", "Bearer " + u.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":1000}"))
                 .andExpect(status().isUnprocessableEntity())
@@ -232,11 +284,14 @@ class TransactionFlowIT {
         transactionService.deposit(a.userId(), new DepositRequest(new BigDecimal("300000"), "seed"));
 
         // Chuyển tiền thành công A -> B
+        OtpChallenge otp1 = requestOtp(a.accessToken(), b.accountNumber(), 120000);
         String txRes = mvc.perform(post("/api/v1/transfers")
                         .header("Authorization", "Bearer " + a.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"toAccountNumber\":\"" + b.accountNumber()
-                                + "\",\"amount\":120000,\"description\":\"Tra tien\"}"))
+                                + "\",\"amount\":120000,\"description\":\"Tra tien\","
+                                + "\"challengeId\":\"" + otp1.challengeId() + "\",\"otp\":\"" + otp1.otp() + "\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.type", is("TRANSFER")))
                 .andExpect(jsonPath("$.data.status", is("COMPLETED")))
@@ -257,45 +312,60 @@ class TransactionFlowIT {
         assertThat((BigDecimal) entries.get(1).get("balance_after")).isEqualByComparingTo("180000");
 
         // Chuyển cho chính mình
+        OtpChallenge otpSelf = requestOtp(a.accessToken(), a.accountNumber(), 1000);
         mvc.perform(post("/api/v1/transfers")
                         .header("Authorization", "Bearer " + a.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"toAccountNumber\":\"" + a.accountNumber() + "\",\"amount\":1000}"))
+                        .content("{\"toAccountNumber\":\"" + a.accountNumber() + "\",\"amount\":1000,"
+                                + "\"challengeId\":\"" + otpSelf.challengeId() + "\",\"otp\":\"" + otpSelf.otp() + "\"}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code", is("SELF_TRANSFER_NOT_ALLOWED")));
 
         // Người nhận không tồn tại
+        OtpChallenge otpMissing = requestOtp(a.accessToken(), "0000000000", 1000);
         mvc.perform(post("/api/v1/transfers")
                         .header("Authorization", "Bearer " + a.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"toAccountNumber\":\"0000000000\",\"amount\":1000}"))
+                        .content("{\"toAccountNumber\":\"0000000000\",\"amount\":1000,"
+                                + "\"challengeId\":\"" + otpMissing.challengeId() + "\",\"otp\":\"" + otpMissing.otp() + "\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code", is("WALLET_NOT_FOUND")));
 
         // Không đủ số dư
+        OtpChallenge otpInsuff = requestOtp(a.accessToken(), b.accountNumber(), 500000);
         mvc.perform(post("/api/v1/transfers")
                         .header("Authorization", "Bearer " + a.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"toAccountNumber\":\"" + b.accountNumber() + "\",\"amount\":500000}"))
+                        .content("{\"toAccountNumber\":\"" + b.accountNumber() + "\",\"amount\":500000,"
+                                + "\"challengeId\":\"" + otpInsuff.challengeId() + "\",\"otp\":\"" + otpInsuff.otp() + "\"}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code", is("INSUFFICIENT_BALANCE")));
 
         // Ví nhận bị khóa
         jdbc.update("UPDATE wallets SET status = 'FROZEN' WHERE id = ?", b.walletId());
+        OtpChallenge otpFrozenB = requestOtp(a.accessToken(), b.accountNumber(), 1000);
         mvc.perform(post("/api/v1/transfers")
                         .header("Authorization", "Bearer " + a.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"toAccountNumber\":\"" + b.accountNumber() + "\",\"amount\":1000}"))
+                        .content("{\"toAccountNumber\":\"" + b.accountNumber() + "\",\"amount\":1000,"
+                                + "\"challengeId\":\"" + otpFrozenB.challengeId() + "\",\"otp\":\"" + otpFrozenB.otp() + "\"}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code", is("WALLET_FROZEN")));
 
         // Mở ví nhận, khóa ví gửi
         jdbc.update("UPDATE wallets SET status = 'ACTIVE' WHERE id = ?", b.walletId());
         jdbc.update("UPDATE wallets SET status = 'FROZEN' WHERE id = ?", a.walletId());
+        OtpChallenge otpFrozenA = requestOtp(a.accessToken(), b.accountNumber(), 1000);
         mvc.perform(post("/api/v1/transfers")
                         .header("Authorization", "Bearer " + a.accessToken())
+                        .header("Idempotency-Key", newKey())
                         .contentType(MediaType.APPLICATION_JSON)
-                        .content("{\"toAccountNumber\":\"" + b.accountNumber() + "\",\"amount\":1000}"))
+                        .content("{\"toAccountNumber\":\"" + b.accountNumber() + "\",\"amount\":1000,"
+                                + "\"challengeId\":\"" + otpFrozenA.challengeId() + "\",\"otp\":\"" + otpFrozenA.otp() + "\"}"))
                 .andExpect(status().isUnprocessableEntity())
                 .andExpect(jsonPath("$.code", is("WALLET_FROZEN")));
 
