@@ -37,6 +37,19 @@ fincore:
     max-deposit-amount: 500000000
     max-withdraw-amount: 500000000
     max-transfer-amount: 500000000
+  rate-limit:
+    max-requests: 10
+    window-seconds: 60
+  idempotency:
+    processing-ttl-seconds: 60
+    completed-ttl-seconds: 86400
+  otp:
+    ttl-seconds: 60
+    max-attempts: 3
+    # Dev only. Production: đặt OTP_SECRET
+    secret: ${OTP_SECRET:dev-only-otp-secret-change-me-dev-only-otp-secret}
+    mail-enabled: ${OTP_MAIL_ENABLED:true}
+    from-email: ${OTP_FROM_EMAIL:no-reply@fincore.local}
 
 management:
   endpoints:
