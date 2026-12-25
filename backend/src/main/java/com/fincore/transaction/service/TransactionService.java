@@ -45,7 +45,7 @@ public class TransactionService {
 
     @Transactional
     public TransactionResponse deposit(UUID userId, DepositRequest req) {
-        BigDecimal amount = normalizeAndValidateAmount(req.amount(), transactionProperties.maxDepositAmount());
+        BigDecimal amount = normalizeAndValidateDepositAmount(req.amount());
         UUID walletId = walletService.getWalletIdByUserId(userId);
         Wallet wallet = walletService.lockWalletForUpdate(walletId);
         wallet.ensureActive("Ví đang bị khóa, không thể nạp tiền");
@@ -68,7 +68,7 @@ public class TransactionService {
 
     @Transactional
     public TransactionResponse withdraw(UUID userId, WithdrawRequest req) {
-        BigDecimal amount = normalizeAndValidateAmount(req.amount(), transactionProperties.maxWithdrawAmount());
+        BigDecimal amount = normalizeAndValidateWithdrawAmount(req.amount());
         UUID walletId = walletService.getWalletIdByUserId(userId);
         Wallet wallet = walletService.lockWalletForUpdate(walletId);
         wallet.ensureActive("Ví đang bị khóa, không thể rút tiền");
@@ -91,7 +91,7 @@ public class TransactionService {
 
     @Transactional
     public TransactionResponse transfer(UUID userId, TransferRequest req) {
-        BigDecimal amount = normalizeAndValidateAmount(req.amount(), transactionProperties.maxTransferAmount());
+        BigDecimal amount = normalizeAndValidateTransferAmount(req.amount());
         UUID fromWalletId = walletService.getWalletIdByUserId(userId);
         UUID toWalletId = walletService.getWalletIdByAccountNumber(req.toAccountNumber());
         if (fromWalletId.equals(toWalletId)) {
@@ -134,6 +134,26 @@ public class TransactionService {
                 tx.getCreatedAt());
     }
 
+    public BigDecimal normalizeAndValidateDepositAmount(BigDecimal raw) {
+        return normalizeAndValidateAmount(raw, transactionProperties.maxDepositAmount());
+    }
+
+    public BigDecimal normalizeAndValidateWithdrawAmount(BigDecimal raw) {
+        return normalizeAndValidateAmount(raw, transactionProperties.maxWithdrawAmount());
+    }
+
+    public BigDecimal normalizeAndValidateTransferAmount(BigDecimal raw) {
+        return normalizeAndValidateAmount(raw, transactionProperties.maxTransferAmount());
+    }
+
+    public String normalizeDescription(String description) {
+        if (description == null) {
+            return null;
+        }
+        String trimmed = description.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
     private BigDecimal normalizeAndValidateAmount(BigDecimal raw, BigDecimal maxLimit) {
         if (raw == null || raw.compareTo(BigDecimal.ZERO) <= 0
                 || raw.stripTrailingZeros().scale() > 0) {
@@ -145,14 +165,6 @@ public class TransactionService {
                     "Số tiền vượt quá hạn mức cho phép (" + maxLimit.toPlainString() + " VND)");
         }
         return normalized;
-    }
-
-    private String normalizeDescription(String description) {
-        if (description == null) {
-            return null;
-        }
-        String trimmed = description.trim();
-        return trimmed.isEmpty() ? null : trimmed;
     }
 
     private String generateReferenceCode() {
