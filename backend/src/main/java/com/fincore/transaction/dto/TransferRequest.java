@@ -21,7 +21,10 @@ public record TransferRequest(
         @Size(max = 255, message = "Nội dung tối đa 255 ký tự")
         String description,
 
+        @NotBlank(message = "challengeId không được để trống")
         String challengeId,
 
+        @NotBlank(message = "OTP không được để trống")
+        @Pattern(regexp = "\\d{6}", message = "OTP gồm 6 chữ số")
         String otp) {
 }

@@ -21,4 +21,11 @@ public class UserQueryService {
                 .orElseThrow(() -> new AppException(ErrorCode.WALLET_NOT_FOUND))
                 .getFullName();
     }
+
+    @Transactional(readOnly = true)
+    public String getEmail(UUID userId) {
+        return userRepository.findById(userId)
+                .orElseThrow(() -> new AppException(ErrorCode.UNAUTHORIZED))
+                .getEmail();
+    }
 }
